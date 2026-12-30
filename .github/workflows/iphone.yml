@@ -1,0 +1,58 @@
+# Builds an UNSIGNED iPhone app on GitHub's Mac. Sideloadly signs it later on your own computer.
+# No Apple account, password or certificate is used here.
+name: iPhone app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack the app
+        run: |
+          unzip -q scanner-test.zip
+          rsync -a scanner-test/ ./ --exclude .github --exclude README.md
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: xcodebuild -version
+      - run: npm ci
+      - run: npm run typecheck && npm test
+      - name: Make the iPhone project
+        run: npx expo prebuild --platform ios --no-install
+        env:
+          CI: 1
+      - name: Install iPhone parts
+        run: pod install
+        working-directory: ios
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild -workspace ios/ScannerTest.xcworkspace -scheme ScannerTest \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > build.log 2>&1 || { echo "BUILD FAILED. Send these lines to Claude:"; grep -E "error:|fatal error" build.log | sort -u | head -40; echo "Last lines:"; tail -30 build.log; exit 1; }
+      - name: Pack
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ScannerTest.app Payload/
+          test -f Payload/ScannerTest.app/main.jsbundle
+          zip -qry ScannerTest.ipa Payload
+          ls -lh ScannerTest.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScannerTest
+          path: ScannerTest.ipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
